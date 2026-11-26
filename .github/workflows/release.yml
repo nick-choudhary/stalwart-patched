@@ -51,10 +51,10 @@ jobs:
       AWS_LC_SYS_PREBUILT_NASM: '1'
       TAG: ${{ needs.check.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with: {path: .ci}
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: stalwartlabs/stalwart
           ref: ${{ needs.check.outputs.tag }}
@@ -64,11 +64,19 @@ jobs:
         working-directory: src
         run: python3 ../.ci/.github/enterprise.patch.py
 
+      - name: Show patch
+        working-directory: src
+        run: git diff
+
       - name: Verify patch
         working-directory: src
         run: |
-          grep -A1 'pub fn is_enterprise_edition' crates/common/src/enterprise/mod.rs | grep -q true
-          grep -A5 'pub fn licensed_accounts' crates/common/src/enterprise/mod.rs | grep -q 'u32::MAX'
+          set -euo pipefail
+          git diff > /tmp/p.diff
+          [ "$(git diff --name-only | wc -l)" -eq 2 ]
+          [ "$(grep -c '^+        true$' /tmp/p.diff)" -eq 1 ]
+          [ "$(grep -c '^+        u32::MAX$' /tmp/p.diff)" -eq 1 ]
+          [ "$(grep -c '^+.*accounts: u32::MAX,$' /tmp/p.diff)" -eq 1 ]
 
       - uses: dtolnay/rust-toolchain@stable
         with: {targets: x86_64-unknown-linux-gnu}
@@ -98,7 +106,8 @@ jobs:
         run: |
           set -euo pipefail
           B=target/x86_64-unknown-linux-gnu/release/stalwart
-          file "$B" | grep -q 'ELF 64-bit.*x86-64'
+          file "$B" > /tmp/f.txt
+          grep -q 'ELF 64-bit.*x86-64' /tmp/f.txt
           [ "$("$B" --version)" = "${TAG#v}" ]
           mkdir -p ../out && install -m0755 "$B" ../out/stalwart
           tar -C ../out -czf ../out/stalwart-x86_64-unknown-linux-gnu.tar.gz stalwart
