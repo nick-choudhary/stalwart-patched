@@ -74,9 +74,11 @@ jobs:
           set -euo pipefail
           git diff > /tmp/p.diff
           [ "$(git diff --name-only | wc -l)" -eq 2 ]
-          [ "$(grep -c '^+        true$' /tmp/p.diff)" -eq 1 ]
-          [ "$(grep -c '^+        u32::MAX$' /tmp/p.diff)" -eq 1 ]
-          [ "$(grep -c '^+.*accounts: u32::MAX,$' /tmp/p.diff)" -eq 1 ]
+          [ "$(grep -c '^+        true$' /tmp/p.diff)" -ge 1 ]
+          [ "$(grep -c '^+        u32::MAX$' /tmp/p.diff)" -ge 1 ]
+          [ "$(grep -c '^+            }),$' /tmp/p.diff)" -eq 1 ]
+          ! grep -q 'is_some_and(|e| !e.license.is_expired())' crates/common/src/enterprise/mod.rs
+          ! grep -q '.map_or(0, |e| e.license.accounts)' crates/common/src/enterprise/mod.rs
 
       - uses: dtolnay/rust-toolchain@stable
         with: {targets: x86_64-unknown-linux-gnu}
