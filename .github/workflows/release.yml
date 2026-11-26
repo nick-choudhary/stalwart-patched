@@ -1,0 +1,116 @@
+name: release
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Upstream tag to build (blank = newest stable)'
+        required: false
+        default: ''
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.t.outputs.tag }}
+      skip: ${{ steps.t.outputs.skip }}
+    steps:
+      - id: t
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQ: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="$REQ"
+          if [ -z "$TAG" ]; then
+            git clone -q --filter=blob:none --no-checkout https://github.com/stalwartlabs/stalwart up
+            TAG=$(git -C up tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          fi
+          [ -n "$TAG" ] || { echo "no tag found"; exit 1; }
+          echo "newest upstream: $TAG"
+          if gh release view "$TAG-patched" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.skip != '1'
+    runs-on: ubuntu-24.04
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: '1'
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: .ci}
+
+      - uses: actions/checkout@v4
+        with:
+          repository: stalwartlabs/stalwart
+          ref: ${{ needs.check.outputs.tag }}
+          path: src
+
+      - name: Apply enterprise patch
+        working-directory: src
+        run: python3 ../.ci/.github/enterprise.patch.py
+
+      - name: Verify patch
+        working-directory: src
+        run: |
+          grep -A1 'pub fn is_enterprise_edition' crates/common/src/enterprise/mod.rs | grep -q true
+          grep -A5 'pub fn licensed_accounts' crates/common/src/enterprise/mod.rs | grep -q 'u32::MAX'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with: {targets: x86_64-unknown-linux-gnu}
+
+      - uses: Swatinem/rust-cache@v2
+        with: {workspaces: 'src -> target'}
+
+      - name: Build toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev cmake make pkg-config
+          curl -fsSLo /tmp/zig.tar.xz https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz
+          sudo tar -xJf /tmp/zig.tar.xz -C /usr/local
+          sudo ln -sf /usr/local/zig-x86_64-linux-0.17.0/zig /usr/local/bin/zig
+          cargo install --locked cargo-zigbuild
+
+      - name: Build
+        working-directory: src
+        run: |
+          cargo zigbuild --release --locked -p stalwart \
+            --target x86_64-unknown-linux-gnu.2.28 \
+            --no-default-features \
+            --features "sqlite postgres mysql rocks s3 redis azure nats enterprise"
+
+      - name: Package
+        working-directory: src
+        run: |
+          set -euo pipefail
+          B=target/x86_64-unknown-linux-gnu/release/stalwart
+          file "$B" | grep -q 'ELF 64-bit.*x86-64'
+          [ "$("$B" --version)" = "${TAG#v}" ]
+          mkdir -p ../out && install -m0755 "$B" ../out/stalwart
+          tar -C ../out -czf ../out/stalwart-x86_64-unknown-linux-gnu.tar.gz stalwart
+          ( cd ../out && sha256sum stalwart-x86_64-unknown-linux-gnu.tar.gz > SHA256SUMS )
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.check.outputs.tag }}-patched
+          name: ${{ needs.check.outputs.tag }}-patched
+          body: |
+            Upstream `${{ needs.check.outputs.tag }}` with the enterprise patch applied by CI.
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          files: |
+            out/stalwart-x86_64-unknown-linux-gnu.tar.gz
+            out/SHA256SUMS
